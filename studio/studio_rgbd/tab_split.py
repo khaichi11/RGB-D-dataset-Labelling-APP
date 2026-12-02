@@ -29,7 +29,7 @@ from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import font as tkfont, messagebox, ttk
 
 import cv2
 import numpy as np
@@ -37,7 +37,7 @@ from PIL import Image, ImageTk
 
 try:
     from .segmentasi_convnext_depth import akar_aplikasi
-    from . import catatan_rekaman as CR, kurasi as KU, qa_label, sinkron, unggah_hf
+    from . import catatan_rekaman as CR, kurasi as KU, qa_label, sinkron, skala_ui, unggah_hf
     from .ui_bantu import jadikan_modal, kolom_gulir, tombol_menu
 except ImportError:
     from segmentasi_convnext_depth import akar_aplikasi
@@ -45,6 +45,7 @@ except ImportError:
     import kurasi as KU
     import qa_label
     import sinkron
+    import skala_ui
     import unggah_hf
     from ui_bantu import jadikan_modal, kolom_gulir, tombol_menu
 
@@ -103,17 +104,23 @@ def _baca_frame(d: Path) -> tuple[np.ndarray, np.ndarray] | None:
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), sem
 
 
-def _gambar_kecil(d: Path, cerah: bool) -> np.ndarray | None:
+def _ukuran_strip() -> tuple[int, int, int, int]:
+    """(lebar_thumb, tinggi_thumb, celah, tepi) dalam piksel layar mengikuti skala_ui."""
+    return skala_ui.px(TW), skala_ui.px(TH), skala_ui.px(8), skala_ui.px(4)
+
+
+def _gambar_kecil(d: Path, cerah: bool, ukuran: tuple[int, int] | None = None) -> np.ndarray | None:
     v = _baca_frame(d)
     if v is None:
         return None
+    tw, th = ukuran or _ukuran_strip()[:2]
     rgb, sem = v
-    rgb = cv2.resize(rgb, (TW, TH), interpolation=cv2.INTER_AREA)
+    rgb = cv2.resize(rgb, (tw, th), interpolation=cv2.INTER_AREA)
     if cerah:
         rgb = _cerahkan(rgb)
     elif rgb.mean() < 40:                                  # frame malam dicerahkan agar isinya terlihat
         rgb = np.clip(rgb.astype(np.float32) * (90.0 / max(rgb.mean(), 5.0)), 0, 255).astype(np.uint8)
-    return _tumpang_mask(rgb, cv2.resize(sem, (TW, TH), interpolation=cv2.INTER_NEAREST), 0.45, 1)
+    return _tumpang_mask(rgb, cv2.resize(sem, (tw, th), interpolation=cv2.INTER_NEAREST), 0.45, 1)
 
 
 class Fr:
@@ -279,12 +286,43 @@ class TabSplit:
         self.info_cek.pack(fill="x")
         self.ringkas = tk.Label(i, text="", bg=PANEL, fg=MUTED, justify="left", anchor="w", wraplength=780,
                                 font=("Segoe UI", 9))
-        self.ringkas.pack(side="bottom", fill="x", pady=(4, 0))
-        tk.Label(i, text="Del buang / pulihkan  ·  K label benar (hapus tanda cek)  ·  Enter perbaiki di tab Label  ·  "
-                         "←/→ pindah  ·  Shift/Ctrl+klik pilih banyak  ·  M mask  ·  C cerahkan",
-                 bg=PANEL, fg=MUTED, font=("Segoe UI", 8)).pack(side="bottom", anchor="w")
-        self.strip = tk.Canvas(i, bg="#27201E", highlightthickness=0, height=TH + 30)
-        self.strip.pack(side="bottom", fill="x", pady=(4, 0))
+        self.ringkas.pack(side="bottom", fill="x", pady=(2, 2))
+        self.lbl_pintasan = tk.Label(
+            i,
+            text="Del buang / pulihkan  ·  K label benar (hapus tanda cek)  ·  Enter perbaiki di tab Label  ·  "
+                 "←/→ pindah  ·  Home/End ujung  ·  Shift/Ctrl+klik pilih banyak  ·  M mask  ·  C cerahkan",
+            bg=PANEL, fg=MUTED, justify="left", anchor="w", wraplength=780, font=("Segoe UI", 8),
+        )
+        self.lbl_pintasan.pack(side="bottom", fill="x", anchor="w", pady=(2, 0))
+
+        # Wadah strip + tombol navigasi ujung + bilah gulir horizontal
+        self._font_strip = tkfont.Font(family="Segoe UI", size=8, weight="bold")
+        self._font_strip_sub = tkfont.Font(family="Segoe UI", size=8, weight="normal")
+        tinggi_teks = self._font_strip.metrics("linespace") + self._font_strip_sub.metrics("linespace")
+        tinggi_strip_fisik = _ukuran_strip()[1] + tinggi_teks + skala_ui.px(16)
+        tinggi_strip_logis = max(TH + 44, int(tinggi_strip_fisik / max(skala_ui.FAKTOR, 1.0)) + 1)
+
+        wadah_strip = tk.Frame(i, bg="#27201E")
+        wadah_strip.pack(side="bottom", fill="x", pady=(4, 2))
+        baris_strip = tk.Frame(wadah_strip, bg="#27201E")
+        baris_strip.pack(side="top", fill="x")
+        gaya_nav = dict(bg="#3A312E", fg="#EFE6DF", activebackground="#554742", activeforeground="white",
+                        relief="flat", bd=0, padx=4, pady=0, font=("Segoe UI", 9, "bold"), cursor="hand2")
+        kiri_nav = tk.Frame(baris_strip, bg="#27201E")
+        kiri_nav.pack(side="left", fill="y", padx=(2, 0), pady=2)
+        tk.Button(kiri_nav, text="⏮", command=lambda: self._fokus(0), **gaya_nav).pack(fill="both", expand=True, pady=(0, 1))
+        tk.Button(kiri_nav, text="◀", command=lambda: self._geser_halaman(-1), **gaya_nav).pack(fill="both", expand=True, pady=(1, 0))
+
+        kanan_nav = tk.Frame(baris_strip, bg="#27201E")
+        kanan_nav.pack(side="right", fill="y", padx=(0, 2), pady=2)
+        tk.Button(kanan_nav, text="⏭", command=lambda: self._fokus(max(0, len(self.daftar) - 1)), **gaya_nav).pack(fill="both", expand=True, pady=(0, 1))
+        tk.Button(kanan_nav, text="▶", command=lambda: self._geser_halaman(1), **gaya_nav).pack(fill="both", expand=True, pady=(1, 0))
+
+        self.strip = tk.Canvas(baris_strip, bg="#27201E", highlightthickness=0, height=tinggi_strip_logis)
+        self.strip.pack(side="left", fill="both", expand=True)
+        self.gulir_strip = ttk.Scrollbar(wadah_strip, orient="horizontal", command=self._gulir_strip)
+        self.gulir_strip.pack(side="bottom", fill="x")
+
         self.strip.bind("<Configure>", lambda e: self._gambar_strip())
         self.strip.bind("<Button-1>", lambda e: self._klik_strip(e, "satu"))
         self.strip.bind("<Shift-Button-1>", lambda e: self._klik_strip(e, "rentang"))
@@ -293,10 +331,17 @@ class TabSplit:
         for urutan, arah in (("<Button-4>", -1), ("<Button-5>", 1)):
             self.strip.bind(urutan, lambda e, a=arah: self.geser(a))
         self.strip.bind("<MouseWheel>", lambda e: self.geser(-1 if e.delta > 0 else 1))
-        self.kanvas = tk.Canvas(i, bg="#27201E", highlightthickness=0, height=200)
-        self.kanvas.pack(fill="both", expand=True, pady=(6, 0))
+        self.kanvas = tk.Canvas(i, bg="#27201E", highlightthickness=0, height=120)
+        self.kanvas.pack(fill="both", expand=True, pady=(4, 0))
         self.kanvas.bind("<Configure>", lambda e: self._gambar())
         self.kanvas.bind("<Double-Button-1>", lambda e: self.buka_di_label())
+
+        # Sesuaikan wraplength label secara dinamis mengikuti lebar panel kanan agar tidak pernah terpotong
+        def _atur_bungkus(e):
+            lebar = max(240, e.width - skala_ui.px(16))
+            for lbl in (self.lbl_atas, self.lbl_peringatan, self.info_cek, self.ringkas, self.lbl_pintasan):
+                lbl.configure(wraplength=lebar)
+        i.bind("<Configure>", _atur_bungkus)
 
     # ------------------------------------------------------------ data
     def muat_ulang(self) -> None:
@@ -690,6 +735,7 @@ class TabSplit:
             if sinkron_pohon:
                 self._sorot_pohon(f)
         self._gambar()
+        self._pastikan_terlihat()
         self._gambar_strip()
         self._minta_muka()
 
@@ -718,10 +764,46 @@ class TabSplit:
         finally:
             self._geser_terakhir = time.monotonic()
 
+    def _geser_halaman(self, arah: int) -> None:
+        if not self.daftar:
+            return
+        k = self._n_slot()
+        langkah = max(1, k - 1)
+        self._awal = max(0, min(self._awal + arah * langkah, max(0, len(self.daftar) - k)))
+        self._gambar_strip()
+
+    def _gulir_strip(self, *args) -> None:
+        n = len(self.daftar)
+        if not n:
+            return
+        k = self._n_slot()
+        maks_awal = max(0, n - k)
+        if not args:
+            return
+        aksi = args[0]
+        if aksi == "moveto":
+            frac = float(args[1])
+            self._awal = max(0, min(int(round(frac * n)), maks_awal))
+        elif aksi == "scroll":
+            jml = int(args[1])
+            satuan = args[2] if len(args) > 2 else "units"
+            delta = jml * (max(1, k - 1) if satuan == "pages" else 1)
+            self._awal = max(0, min(self._awal + delta, maks_awal))
+        self._gambar_strip()
+
     def _klik_strip(self, e, mode: str) -> None:
         j = self._slot_di(e.x)
         if j is None:
             return
+        n = len(self.daftar)
+        k = self._n_slot()
+        s = j - self._awal
+        # Bila mengklik thumbnail paling ujung yang terlihat, geser jendela strip agar tetangganya ikut terlihat
+        if k > 1:
+            if s >= k - 1 and j + 1 < n:
+                self._awal = min(max(0, n - k), max(self._awal + 1, j - k + 2))
+            elif s <= 0 and self._awal > 0:
+                self._awal = max(0, j - 1)
         if mode == "rentang":
             a, b = sorted((self._jangkar, j))
             self.pilih = set(range(a, b + 1))
@@ -734,51 +816,116 @@ class TabSplit:
         self.strip.focus_set()
 
     def _n_slot(self) -> int:
-        return max(3, (max(self.strip.winfo_width(), 200) - 6) // (TW + 8))
+        tw, _th, celah, tepi = _ukuran_strip()
+        lebar = max(self.strip.winfo_width(), tw + 2 * tepi)
+        return max(1, (lebar - 2 * tepi + celah) // (tw + celah))
+
+    def _jumlah_gambar(self) -> int:
+        """Jumlah slot yang digambar: k penuh + 1 parsial di kanan bila ruang tersisa cukup."""
+        tw, _th, celah, tepi = _ukuran_strip()
+        langkah = tw + celah
+        k = self._n_slot()
+        lebar_c = max(self.strip.winfo_width(), tw + 2 * tepi)
+        return k + (1 if tepi + k * langkah < lebar_c - skala_ui.px(12) else 0)
 
     def _slot_di(self, x: int) -> int | None:
-        s = int((x - 4) // (TW + 8))
+        tw, _th, celah, tepi = _ukuran_strip()
+        if x < tepi:
+            return None
+        langkah = tw + celah
+        s = int((x - tepi) // langkah)
         j = self._awal + s
-        return j if 0 <= s < self._n_slot() and 0 <= j < len(self.daftar) else None
+        return j if 0 <= s < self._jumlah_gambar() and 0 <= j < len(self.daftar) else None
+
+    def _potong_teks(self, teks: str, maks_px: int, font_obj: tkfont.Font) -> str:
+        if font_obj.measure(teks) <= maks_px:
+            return teks
+        elips = "…"
+        lo, hi = 0, len(teks)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font_obj.measure(teks[:mid] + elips) <= maks_px:
+                lo = mid
+            else:
+                hi = mid - 1
+        return (teks[:lo] + elips) if lo > 0 else elips
+
+    def _pastikan_terlihat(self) -> None:
+        """Geser jendela strip hanya bila frame aktif ``self.i`` berada di luar area terlihat."""
+        n = len(self.daftar)
+        if not n:
+            self._awal = 0
+            return
+        k = self._n_slot()
+        maks_awal = max(0, n - k)
+        if self._awal < 0 or not (self._awal <= self.i < self._awal + k):
+            self._awal = max(0, min(self.i - k // 3, maks_awal))
+        elif self._awal > maks_awal:
+            self._awal = maks_awal
 
     def _gambar_strip(self) -> None:
         c = self.strip
         c.delete("all")
         n = len(self.daftar)
+        tw, th, celah, tepi = _ukuran_strip()
+        langkah = tw + celah
         k = self._n_slot()
         if not n:
-            c.create_text(10, (TH + 30) // 2, anchor="w", fill="#BBBBBB",
+            if hasattr(self, "gulir_strip"):
+                self.gulir_strip.set(0.0, 1.0)
+            c.create_text(skala_ui.px(10), max(20, c.winfo_height() // 2), anchor="w", fill="#BBBBBB",
                           text="Tidak ada frame. Ganti 'Tampilkan', atau ✔ rekaman di tab Tinjau.")
             return
-        if not (self._awal <= self.i < self._awal + k):
-            self._awal = max(0, min(self.i - k // 3, n - k))
+        maks_awal = max(0, n - k)
+        if self._awal < 0:
+            self._awal = max(0, min(self.i - k // 3, maks_awal))
+        elif self._awal > maks_awal:
+            self._awal = maks_awal
+        if hasattr(self, "gulir_strip"):
+            self.gulir_strip.set(self._awal / n, min(1.0, (self._awal + k) / n))
         cerah = bool(self.cerah.get())
-        for s in range(k):
+        pad2 = skala_ui.px(2)
+        y_img = skala_ui.px(4)
+        y_teks1 = y_img + th + skala_ui.px(5)
+        y_teks2 = y_teks1 + self._font_strip.metrics("linespace")
+        jumlah_gambar = self._jumlah_gambar()
+        for s in range(jumlah_gambar):
             j = self._awal + s
             if j >= n:
                 break
             f = self.daftar[j]
-            x = 4 + s * (TW + 8)
+            x = tepi + s * langkah
             tampak = self._tampak(f)
             warna = WARNA_STATUS[tampak]
             foto = self._kecil.get((f.d, cerah))
             if foto is not None:
-                c.create_image(x + 2, 4, anchor="nw", image=foto)
+                c.create_image(x + pad2, y_img, anchor="nw", image=foto)
             else:
-                c.create_rectangle(x + 2, 4, x + 2 + TW, 4 + TH, fill="#3A312E", outline="")
-                c.create_text(x + 2 + TW // 2, 4 + TH // 2, text="memuat…", fill="#999999")
-            c.create_rectangle(x + 1, 3, x + 3 + TW, 5 + TH, outline=warna, width=4 if j == self.i else 2)
+                c.create_rectangle(x + pad2, y_img, x + pad2 + tw, y_img + th, fill="#3A312E", outline="")
+                c.create_text(x + pad2 + tw // 2, y_img + th // 2, text="memuat…", fill="#999999")
+            c.create_rectangle(x + 1, y_img - 1, x + pad2 + tw + 1, y_img + th + 1,
+                               outline=warna, width=max(2, skala_ui.px(3)) if j == self.i else max(1, skala_ui.px(2)))
             if tampak in ("buang", "otomatis"):
-                c.create_line(x + 4, 6, x + TW, 2 + TH, fill=warna, width=2)
+                c.create_line(x + pad2 + 2, y_img + 2, x + pad2 + tw - 2, y_img + th - 2, fill=warna, width=2)
             if j in self.pilih and len(self.pilih) > 1:
-                c.create_rectangle(x + 5, 7, x + TW - 1, TH + 1, outline="#FFD54F", width=2)
+                c.create_rectangle(x + pad2 + 3, y_img + 3, x + pad2 + tw - 3, y_img + th - 3,
+                                   outline="#FFD54F", width=2)
             if j == self.i:
-                c.create_rectangle(x - 1, 1, x + 5 + TW, 7 + TH, outline="#FFD54F", width=1)
-            ket = {"buang": "DIBUANG", "otomatis": "otomatis", "cek": "model gagal" if self._saran(f) == "buang" else "cek"}
-            c.create_text(x + 2, TH + 9, anchor="nw", fill=warna if tampak != "pakai" else "#DDDDDD",
-                          font=("Segoe UI", 8, "bold"),
-                          text=f"{f.r[-6:]} {f.d.name[-6:]}" + (f"  {ket[tampak]}" if tampak in ket else ""))
-        self._minta_kecil(range(self._awal, min(n, self._awal + 2 * k)), cerah)
+                c.create_rectangle(x - 1, y_img - 3, x + pad2 + tw + 3, y_img + th + 3, outline="#FFD54F", width=1)
+
+            saran_f = self._saran(f)
+            ket = {
+                "buang": "DIBUANG",
+                "otomatis": "otomatis",
+                "cek": "model gagal" if saran_f == "buang" else ("RUSAK" if saran_f == "rusak" else "perlu dicek"),
+            }
+            warna_teks = warna if tampak != "pakai" else "#DDDDDD"
+            baris1 = self._potong_teks(f"{f.r[-6:]} {f.d.name[-6:]}", tw, self._font_strip)
+            c.create_text(x + pad2, y_teks1, anchor="nw", fill=warna_teks, font=self._font_strip, text=baris1)
+            if tampak in ket:
+                baris2 = self._potong_teks(ket[tampak], tw, self._font_strip_sub)
+                c.create_text(x + pad2, y_teks2, anchor="nw", fill=warna_teks, font=self._font_strip_sub, text=baris2)
+        self._minta_kecil(range(self._awal, min(n, self._awal + 2 * k + 1)), cerah)
 
     # ------------------------------------------------------------ pratinjau
     def _gambar(self) -> None:
